@@ -1,0 +1,311 @@
+<html>
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Servo Test Kit</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: Arial, sans-serif;
+      background: linear-gradient(135deg, #1a1a2e 0%, #16213e 100%);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 20px;
+      color: white;
+    }
+    h1 { margin-bottom: 30px; text-align: center; }
+    .container { display: flex; flex-direction: column; gap: 20px; width: 100%; max-width: 600px; }
+    .servo-control {
+      background: rgba(255,255,255,0.1);
+      border-radius: 15px;
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 15px;
+    }
+    .servo-control.all { background: rgba(100,200,100,0.2); border: 2px solid #4CAF50; }
+    .servo-label { font-size: 1.2em; font-weight: bold; }
+    .buttons {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      flex-wrap: wrap;
+      justify-content: center;
+    }
+    .btn {
+      width: 50px;
+      height: 50px;
+      font-size: 18px;
+      border: none;
+      border-radius: 10px;
+      cursor: pointer;
+      transition: all 0.2s;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .btn-rev3 { background: #c0392b; color: white; }
+    .btn-rev2 { background: #e74c3c; color: white; }
+    .btn-rev1 { background: #ec7063; color: white; }
+    .btn-stop { background: #f39c12; color: white; width: 60px; font-size: 12px; font-weight: bold; }
+    .btn-fwd1 { background: #58d68d; color: white; }
+    .btn-fwd2 { background: #27ae60; color: white; }
+    .btn-fwd3 { background: #1e8449; color: white; }
+    .btn:hover { transform: scale(1.1); }
+    .btn:active { transform: scale(0.95); }
+    .status {
+      font-size: 1.1em;
+      padding: 8px 20px;
+      background: rgba(0,0,0,0.3);
+      border-radius: 10px;
+    }
+    .key-hint {
+      font-size: 0.8em;
+      color: #888;
+      margin-top: 5px;
+    }
+    .calibration {
+      background: rgba(150,100,200,0.2);
+      border: 2px solid #9b59b6;
+      margin-top: 20px;
+    }
+    .trim-control {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin: 5px 0;
+    }
+    .trim-label { width: 80px; }
+    .trim-btn {
+      width: 40px;
+      height: 40px;
+      font-size: 20px;
+      border: none;
+      border-radius: 8px;
+      cursor: pointer;
+      background: #3498db;
+      color: white;
+    }
+    .trim-btn:hover { background: #2980b9; }
+    .trim-value {
+      width: 50px;
+      text-align: center;
+      font-weight: bold;
+      font-size: 1.1em;
+    }
+    .log-section {
+      background: rgba(0,50,0,0.3);
+      border: 2px solid #2ecc71;
+      margin-top: 20px;
+    }
+    .log-window {
+      background: #0a0a0a;
+      border-radius: 8px;
+      padding: 10px;
+      height: 200px;
+      overflow-y: auto;
+      font-family: 'Courier New', monospace;
+      font-size: 12px;
+      color: #2ecc71;
+      text-align: left;
+      white-space: pre-wrap;
+      word-wrap: break-word;
+    }
+    .log-controls {
+      display: flex;
+      gap: 10px;
+      margin-top: 10px;
+    }
+    .log-btn {
+      padding: 8px 15px;
+      border: none;
+      border-radius: 5px;
+      cursor: pointer;
+      font-size: 12px;
+    }
+    .log-btn-clear { background: #e74c3c; color: white; }
+    .log-btn-pause { background: #f39c12; color: white; }
+  </style>
+</head>
+<body>
+  <h1>🎛️ Servo Test Kit</h1>
+  <div class="container">
+    <div class="servo-control all">
+      <span class="servo-label">🎯 Tous les Servos</span>
+      <div class="buttons">
+        <button class="btn btn-rev3" onclick="sendCmd('all', 0)">◀◀◀</button>
+        <button class="btn btn-rev2" onclick="sendCmd('all', 45)">◀◀</button>
+        <button class="btn btn-rev1" onclick="sendCmd('all', 67)">◀</button>
+        <button class="btn btn-stop" onclick="sendCmd('all', 90)">STOP</button>
+        <button class="btn btn-fwd1" onclick="sendCmd('all', 113)">▶</button>
+        <button class="btn btn-fwd2" onclick="sendCmd('all', 135)">▶▶</button>
+        <button class="btn btn-fwd3" onclick="sendCmd('all', 180)">▶▶▶</button>
+      </div>
+      <div class="key-hint">Vitesses: Full | 1/2 | 1/4 | STOP | 1/4 | 1/2 | Full</div>
+    </div>
+    
+    <div class="servo-control">
+      <span class="servo-label">Servo 1</span>
+      <div class="buttons">
+        <button class="btn btn-rev3" onclick="sendCmd(1, 0)">◀◀◀</button>
+        <button class="btn btn-rev2" onclick="sendCmd(1, 45)">◀◀</button>
+        <button class="btn btn-rev1" onclick="sendCmd(1, 67)">◀</button>
+        <button class="btn btn-stop" onclick="sendCmd(1, 90)">STOP</button>
+        <button class="btn btn-fwd1" onclick="sendCmd(1, 113)">▶</button>
+        <button class="btn btn-fwd2" onclick="sendCmd(1, 135)">▶▶</button>
+        <button class="btn btn-fwd3" onclick="sendCmd(1, 180)">▶▶▶</button>
+      </div>
+      <div class="status">Position: <span id="pos1">90</span></div>
+    </div>
+    
+    <div class="servo-control">
+      <span class="servo-label">Servo 2</span>
+      <div class="buttons">
+        <button class="btn btn-rev3" onclick="sendCmd(2, 0)">◀◀◀</button>
+        <button class="btn btn-rev2" onclick="sendCmd(2, 45)">◀◀</button>
+        <button class="btn btn-rev1" onclick="sendCmd(2, 67)">◀</button>
+        <button class="btn btn-stop" onclick="sendCmd(2, 90)">STOP</button>
+        <button class="btn btn-fwd1" onclick="sendCmd(2, 113)">▶</button>
+        <button class="btn btn-fwd2" onclick="sendCmd(2, 135)">▶▶</button>
+        <button class="btn btn-fwd3" onclick="sendCmd(2, 180)">▶▶▶</button>
+      </div>
+      <div class="status">Position: <span id="pos2">90</span></div>
+    </div>
+    
+    <div class="servo-control">
+      <span class="servo-label">Servo 3</span>
+      <div class="buttons">
+        <button class="btn btn-rev3" onclick="sendCmd(3, 0)">◀◀◀</button>
+        <button class="btn btn-rev2" onclick="sendCmd(3, 45)">◀◀</button>
+        <button class="btn btn-rev1" onclick="sendCmd(3, 67)">◀</button>
+        <button class="btn btn-stop" onclick="sendCmd(3, 90)">STOP</button>
+        <button class="btn btn-fwd1" onclick="sendCmd(3, 113)">▶</button>
+        <button class="btn btn-fwd2" onclick="sendCmd(3, 135)">▶▶</button>
+        <button class="btn btn-fwd3" onclick="sendCmd(3, 180)">▶▶▶</button>
+      </div>
+      <div class="status">Position: <span id="pos3">90</span></div>
+    </div>
+    
+    <div class="servo-control calibration">
+      <span class="servo-label">⚙️ Calibration Point Neutre</span>
+      <div class="trim-control">
+        <span class="trim-label">Servo 1:</span>
+        <button class="trim-btn" onclick="adjustTrim(1, -1)">−</button>
+        <span class="trim-value" id="trim1">2</span>
+        <button class="trim-btn" onclick="adjustTrim(1, 1)">+</button>
+      </div>
+      <div class="trim-control">
+        <span class="trim-label">Servo 2:</span>
+        <button class="trim-btn" onclick="adjustTrim(2, -1)">−</button>
+        <span class="trim-value" id="trim2">2</span>
+        <button class="trim-btn" onclick="adjustTrim(2, 1)">+</button>
+      </div>
+      <div class="trim-control">
+        <span class="trim-label">Servo 3:</span>
+        <button class="trim-btn" onclick="adjustTrim(3, -1)">−</button>
+        <span class="trim-value" id="trim3">2</span>
+        <button class="trim-btn" onclick="adjustTrim(3, 1)">+</button>
+      </div>
+      <div class="key-hint">Ajustez jusqu'à ce que le servo s'arrête complètement</div>
+    </div>
+    
+    <div class="servo-control log-section">
+      <span class="servo-label">📟 Serial Monitor</span>
+      <div class="log-window" id="logWindow"></div>
+      <div class="log-controls">
+        <button class="log-btn log-btn-clear" onclick="clearLogs()">Clear</button>
+        <button class="log-btn log-btn-pause" id="pauseBtn" onclick="togglePause()">Pause</button>
+      </div>
+    </div>
+  </div>
+  
+  <script>
+    let logPaused = false;
+    let lastLogIndex = 0;
+    function sendCmd(servo, value) {
+      fetch('/servo?s=' + servo + '&v=' + value)
+        .then(response => response.json())
+        .then(data => {
+          document.getElementById('pos1').textContent = data.pos1;
+          document.getElementById('pos2').textContent = data.pos2;
+          document.getElementById('pos3').textContent = data.pos3;
+        });
+    }
+    
+    function adjustTrim(servo, delta) {
+      fetch('/trim?s=' + servo + '&d=' + delta)
+        .then(response => response.json())
+        .then(data => {
+          document.getElementById('trim1').textContent = data.trim1;
+          document.getElementById('trim2').textContent = data.trim2;
+          document.getElementById('trim3').textContent = data.trim3;
+        });
+    }
+    
+    // Contrôle clavier
+    document.addEventListener('keydown', function(e) {
+      switch(e.key.toLowerCase()) {
+        // Tous les servos
+        case 'q': sendCmd('all', 0); break;
+        case 'w': sendCmd('all', 90); break;
+        case 'e': sendCmd('all', 120); break;
+        // Servo 1
+        case 'a': sendCmd(1, 0); break;
+        case 's': sendCmd(1, 90); break;
+        case 'd': sendCmd(1, 120); break;
+        // Servo 2
+        case 'z': sendCmd(2, 0); break;
+        case 'x': sendCmd(2, 90); break;
+        case 'c': sendCmd(2, 120); break;
+        // Servo 3 - Flèches
+        case 'arrowleft': sendCmd(3, 0); e.preventDefault(); break;
+        case 'arrowdown': sendCmd(3, 90); e.preventDefault(); break;
+        case 'arrowright': sendCmd(3, 120); e.preventDefault(); break;
+      }
+    });
+    
+    // Mise à jour initiale
+    fetch('/status')
+      .then(response => response.json())
+      .then(data => {
+        document.getElementById('pos1').textContent = data.pos1;
+        document.getElementById('pos2').textContent = data.pos2;
+        document.getElementById('pos3').textContent = data.pos3;
+        document.getElementById('trim1').textContent = data.trim1;
+        document.getElementById('trim2').textContent = data.trim2;
+        document.getElementById('trim3').textContent = data.trim3;
+      });
+    
+    function fetchLogs() {
+      if (logPaused) return;
+      fetch('/logs')
+        .then(response => response.json())
+        .then(data => {
+          if (data.index > lastLogIndex) {
+            const logWindow = document.getElementById('logWindow');
+            logWindow.textContent = data.logs;
+            logWindow.scrollTop = logWindow.scrollHeight;
+            lastLogIndex = data.index;
+          }
+        });
+    }
+    
+    function clearLogs() {
+      fetch('/clearlogs');
+      document.getElementById('logWindow').textContent = '';
+    }
+    
+    function togglePause() {
+      logPaused = !logPaused;
+      document.getElementById('pauseBtn').textContent = logPaused ? 'Resume' : 'Pause';
+    }
+    
+    // Polling des logs toutes les 500ms
+    setInterval(fetchLogs, 500);
+    fetchLogs();
+  </script>
+</body>
+</html>

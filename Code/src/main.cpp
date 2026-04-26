@@ -1,52 +1,96 @@
+#include "soc/rtc_cntl_reg.h"
+#include "soc/soc.h"
+#include <Adafruit_NeoPixel.h>
 #include <Arduino.h>
-#include <WiFi.h>
-#include <WebServer.h>
+#include <ArduinoJson.h>
 #include <ArduinoOTA.h>
 #include <ESP32Servo.h>
-#include "soc/soc.h"
-#include "soc/rtc_cntl_reg.h"
-#include <Adafruit_NeoPixel.h>
+#include <PubSubClient.h>
+#include <WebServer.h>
+#include <WiFi.h>
 
-const char *ssid = "Bbox-3768C5F5";
-const char *password = "me13EKyv=XVv*t6a";
+const char					*ssid = "Bbox-3768C5F5";
+const char					*password = "me13EKyv=XVv*t6a";
 // Pins des servos
-const int SERVO1_PIN = 17;
-const int SERVO2_PIN = 18;
-const int SERVO3_PIN = 19;
+const int					SERVO1_PIN = 17;
+const int					SERVO2_PIN = 18;
+const int					SERVO3_PIN = 19;
 
 // Servos
-Servo servo1;
-Servo servo2;
-Servo servo3;
+Servo						servo1;
+Servo						servo2;
+Servo						servo3;
 
 // Positions actuelles (0 = gauche, 90 = stop, 120 = droite)
-int pos1 = 94;
-int pos2 = 94;
-int pos3 = 94;
+int							pos1 = 94;
+int							pos2 = 94;
+int							pos3 = 94;
 
 // Calibration du point neutre (trim) pour chaque servo
-int trim1 = 0;
-int trim2 = 0;
-int trim3 = 0;
+int							trim1 = 0;
+int							trim2 = 0;
+int							trim3 = 0;
 
 // Serveur web sur le port 80
-WebServer server(80);
+WebServer					server(80);
+
+// --- MQTT / Home Assistant (MQTT Discovery) ---
+static const char			*MQTT_HOST = "192.168.1.111";
+static const uint16_t		MQTT_PORT = 1885;
+
+static const char			*HA_DISCOVERY_TOPIC = "homeassistant/light/lampe_iot/config";
+static const char			*MQTT_CMD_TOPIC = "lampe/led/set";
+static const char			*MQTT_STATE_TOPIC = "lampe/led/state";
+static const char			*MQTT_AVAIL_TOPIC = "lampe/status";
+
+static const char			*HA_DEVICE_NAME = "Lampe IoT";
+static const char			*HA_UNIQ_ID = "lampe_esp32_1";
+
+WiFiClient					mqttNet;
+PubSubClient				mqttClient(mqttNet);
+unsigned long				mqttLastConnectAttemptMs = 0;
+static const unsigned long	MQTT_RECONNECT_INTERVAL_MS = 5000;
+
+bool						lightIsOn = false;
+uint8_t						lightBrightness = 128; // 0..255
+uint8_t						lightR = 255;
+uint8_t						lightG = 120;
+uint8_t						lightB = 50;
+String						lightEffect = "rainbow";
+
+enum						LedEffectMode
+{
+	EFFECT_SOLID = 0,
+	EFFECT_RAINBOW,
+	EFFECT_PULSE,
+	EFFECT_FIRE,
+};
+
+LedEffectMode				currentEffectMode = EFFECT_RAINBOW;
+unsigned long				lastEffectUpdateMs = 0;
+uint16_t					effectStep = 0;
 
 // Buffer de logs pour l'interface web
 #define LOG_BUFFER_SIZE 2000
-String logBuffer = "";
-unsigned long logIndex = 0;
+String						logBuffer = "";
+unsigned long				logIndex = 0;
 
-void webLog(String msg) {
-  Serial.println(msg);
-  String timestamp = "[" + String(millis()/1000) + "s] ";
-  logBuffer += timestamp + msg + "\n";
-  // Limiter la taille du buffer
-  if (logBuffer.length() > LOG_BUFFER_SIZE) {
-    int cutPos = logBuffer.indexOf('\n', logBuffer.length() - LOG_BUFFER_SIZE);
-    if (cutPos > 0) logBuffer = logBuffer.substring(cutPos + 1);
-  }
-  logIndex++;
+void	webLog(String msg)
+{
+	String	timestamp;
+	int		cutPos;
+
+	Serial.println(msg);
+	timestamp = "[" + String(millis() / 1000) + "s] ";
+	logBuffer += timestamp + msg + "\n";
+	// Limiter la taille du buffer
+	if (logBuffer.length() > LOG_BUFFER_SIZE)
+	{
+		cutPos = logBuffer.indexOf('\n', logBuffer.length() - LOG_BUFFER_SIZE);
+		if (cutPos > 0)
+			logBuffer = logBuffer.substring(cutPos + 1);
+	}
+	logIndex++;
 }
 
 // Page HTML avec contrôles
@@ -303,21 +347,21 @@ const char index_html[] PROGMEM = R"rawliteral(
     document.addEventListener('keydown', function(e) {
       switch(e.key.toLowerCase()) {
         // Tous les servos
-        case 'q': sendCmd('all', 0); break;
-        case 'w': sendCmd('all', 94); break;
-        case 'e': sendCmd('all', 180); break;
+        case 'q': sendCmd('all', 0); break ;
+        case 'w': sendCmd('all', 94); break ;
+        case 'e': sendCmd('all', 180); break ;
         // Servo 1
-        case 'a': sendCmd(1, 0); break;
-        case 's': sendCmd(1, 94); break;
-        case 'd': sendCmd(1, 180); break;
+        case 'a': sendCmd(1, 0); break ;
+        case 's': sendCmd(1, 94); break ;
+        case 'd': sendCmd(1, 180); break ;
         // Servo 2
-        case 'z': sendCmd(2, 0); break;
-        case 'x': sendCmd(2, 94); break;
-        case 'c': sendCmd(2, 180); break;
+        case 'z': sendCmd(2, 0); break ;
+        case 'x': sendCmd(2, 94); break ;
+        case 'c': sendCmd(2, 180); break ;
         // Servo 3 - Flèches
-        case 'arrowleft': sendCmd(3, 0); e.preventDefault(); break;
-        case 'arrowdown': sendCmd(3, 94); e.preventDefault(); break;
-        case 'arrowright': sendCmd(3, 180); e.preventDefault(); break;
+        case 'arrowleft': sendCmd(3, 0); e.preventDefault(); break ;
+        case 'arrowdown': sendCmd(3, 94); e.preventDefault(); break ;
+        case 'arrowright': sendCmd(3, 180); e.preventDefault(); break ;
       }
     });
     
@@ -334,7 +378,7 @@ const char index_html[] PROGMEM = R"rawliteral(
       });
     
     function fetchLogs() {
-      if (logPaused) return;
+      if (logPaused) return ;
       fetch('/logs')
         .then(response => response.json())
         .then(data => {
@@ -365,118 +409,415 @@ const char index_html[] PROGMEM = R"rawliteral(
 </html>
 )rawliteral";
 
-void handleRoot() {
-  server.send(200, "text/html", index_html);
+void	handleRoot(void)
+{
+	server.send(200, "text/html", index_html);
 }
 
-void handleServo() {
-  String servoStr = server.arg("s");
-  int value = server.arg("v").toInt();
-  
-  // Limiter la valeur entre 0 et 180
-  value = constrain(value, 0, 180);
-  
-  if (servoStr == "all") {
-    pos1 = pos2 = pos3 = value;
-    servo1.write(pos1 + trim1);
-    servo2.write(pos2 + trim2);
-    servo3.write(pos3 + trim3);
-    webLog("All servos -> " + String(value));
-  } else {
-    int servo = servoStr.toInt();
-    switch(servo) {
-      case 1:
-        pos1 = value;
-        servo1.write(pos1 + trim1);
-        webLog("Servo 1 -> " + String(value));
-        break;
-      case 2:
-        pos2 = value;
-        servo2.write(pos2 + trim2);
-        webLog("Servo 2 -> " + String(value));
-        break;
-      case 3:
-        pos3 = value;
-        servo3.write(pos3 + trim3);
-        webLog("Servo 3 -> " + String(value));
-        break;
-    }
-  }
-  
-  // Réponse JSON avec les positions actuelles
-  String json = "{\"pos1\":" + String(pos1) + ",\"pos2\":" + String(pos2) + ",\"pos3\":" + String(pos3) + "}";
-  server.send(200, "application/json", json);
+void	handleServo(void)
+{
+	String	servoStr;
+	int		value;
+	int		servo;
+	String	json;
+
+	servoStr = server.arg("s");
+	value = server.arg("v").toInt();
+	// Limiter la valeur entre 0 et 180
+	value = constrain(value, 0, 180);
+	if (servoStr == "all")
+	{
+		pos1 = pos2 = pos3 = value;
+		servo1.write(pos1 + trim1);
+		servo2.write(pos2 + trim2);
+		servo3.write(pos3 + trim3);
+		webLog("All servos -> " + String(value));
+	}
+	else
+	{
+		servo = servoStr.toInt();
+		switch (servo)
+		{
+		case 1:
+			pos1 = value;
+			servo1.write(pos1 + trim1);
+			webLog("Servo 1 -> " + String(value));
+			break ;
+		case 2:
+			pos2 = value;
+			servo2.write(pos2 + trim2);
+			webLog("Servo 2 -> " + String(value));
+			break ;
+		case 3:
+			pos3 = value;
+			servo3.write(pos3 + trim3);
+			webLog("Servo 3 -> " + String(value));
+			break ;
+		}
+	}
+	// Réponse JSON avec les positions actuelles
+	json = "{\"pos1\":" + String(pos1) + ",\"pos2\":" + String(pos2)
+		+ ",\"pos3\":" + String(pos3) + "}";
+	server.send(200, "application/json", json);
 }
 
-void handleStatus() {
-  String json = "{\"pos1\":" + String(pos1) + ",\"pos2\":" + String(pos2) + ",\"pos3\":" + String(pos3) + 
-                ",\"trim1\":" + String(trim1) + ",\"trim2\":" + String(trim2) + ",\"trim3\":" + String(trim3) + "}";
-  server.send(200, "application/json", json);
+void	handleStatus(void)
+{
+	String json = "{\"pos1\":" + String(pos1) + ",\"pos2\":" + String(pos2)
+		+ ",\"pos3\":" + String(pos3) +
+		",\"trim1\":" + String(trim1) + ",\"trim2\":" + String(trim2)
+			+ ",\"trim3\":" + String(trim3) + "}";
+	server.send(200, "application/json", json);
 }
 
-void handleTrim() {
-  int servo = server.arg("s").toInt();
-  int delta = server.arg("d").toInt();
-  
-  switch(servo) {
-    case 1:
-      trim1 = constrain(trim1 + delta, -20, 20);
-      if (pos1 == 94) servo1.write(94 + trim1); // Appliquer immédiatement si en stop
-      break;
-    case 2:
-      trim2 = constrain(trim2 + delta, -20, 20);
-      if (pos2 == 94) servo2.write(94 + trim2);
-      break;
-    case 3:
-      trim3 = constrain(trim3 + delta, -20, 20);
-      if (pos3 == 94) servo3.write(94 + trim3);
-      break;
-  }
-  
-  String json = "{\"trim1\":" + String(trim1) + ",\"trim2\":" + String(trim2) + ",\"trim3\":" + String(trim3) + "}";
-  server.send(200, "application/json", json);
+void	handleTrim(void)
+{
+	int		servo;
+	int		delta;
+	String	json;
+
+	servo = server.arg("s").toInt();
+	delta = server.arg("d").toInt();
+	switch (servo)
+	{
+	case 1:
+		trim1 = constrain(trim1 + delta, -20, 20);
+		if (pos1 == 94)
+			servo1.write(94 + trim1); // Appliquer immédiatement si en stop
+		break ;
+	case 2:
+		trim2 = constrain(trim2 + delta, -20, 20);
+		if (pos2 == 94)
+			servo2.write(94 + trim2);
+		break ;
+	case 3:
+		trim3 = constrain(trim3 + delta, -20, 20);
+		if (pos3 == 94)
+			servo3.write(94 + trim3);
+		break ;
+	}
+	json = "{\"trim1\":" + String(trim1) + ",\"trim2\":" + String(trim2)
+		+ ",\"trim3\":" + String(trim3) + "}";
+	server.send(200, "application/json", json);
 }
 
-void handleLogs() {
-  // Escape special characters for JSON
-  String escapedLogs = logBuffer;
-  escapedLogs.replace("\\", "\\\\");
-  escapedLogs.replace("\"", "\\\"");
-  escapedLogs.replace("\n", "\\n");
-  escapedLogs.replace("\r", "\\r");
-  String json = "{\"logs\":\"" + escapedLogs + "\",\"index\":" + String(logIndex) + "}";
-  server.send(200, "application/json", json);
+void	handleLogs(void)
+{
+	String	escapedLogs;
+	String	json;
+
+	// Escape special characters for JSON
+	escapedLogs = logBuffer;
+	escapedLogs.replace("\\", "\\\\");
+	escapedLogs.replace("\"", "\\\"");
+	escapedLogs.replace("\n", "\\n");
+	escapedLogs.replace("\r", "\\r");
+	json = "{\"logs\":\"" + escapedLogs + "\",\"index\":" + String(logIndex)
+		+ "}";
+	server.send(200, "application/json", json);
 }
 
-void handleClearLogs() {
-  logBuffer = "";
-  logIndex++;
-  webLog("Logs cleared");
-  server.send(200, "text/plain", "OK");
+void	handleClearLogs(void)
+{
+	logBuffer = "";
+	logIndex++;
+	webLog("Logs cleared");
+	server.send(200, "text/plain", "OK");
 }
 
-int redVal = 0;
-int greenVal = 0;
-int blueVal = 0;
+int							redVal = 0;
+int							greenVal = 0;
+int							blueVal = 0;
 #define PIX_NUM 238
 #define LED_PIN 16
-Adafruit_NeoPixel strip = Adafruit_NeoPixel(PIX_NUM, LED_PIN, NEO_RGB);
 
-void setColor()
+Adafruit_NeoPixel			strip = Adafruit_NeoPixel(PIX_NUM, LED_PIN,
+				NEO_RGB);
+
+static uint32_t	colorWheel(byte wheelPos)
 {
-	redVal		= 255;
-	greenVal	= 80;
-	blueVal		= 0;
+	wheelPos = 255 - wheelPos;
+	if (wheelPos < 85)
+	{
+		return (strip.Color(255 - wheelPos * 3, 0, wheelPos * 3));
+	}
+	if (wheelPos < 170)
+	{
+		wheelPos -= 85;
+		return (strip.Color(0, wheelPos * 3, 255 - wheelPos * 3));
+	}
+	wheelPos -= 170;
+	return (strip.Color(wheelPos * 3, 255 - wheelPos * 3, 0));
 }
 
-void beLed()
+static void	ledSetAll(uint8_t r, uint8_t g, uint8_t b)
 {
-	int i = 0;
+	for (int i = 0; i < PIX_NUM; i++)
+	{
+		strip.setPixelColor(i, strip.Color(r, g, b));
+	}
+	strip.show();
+}
+
+static void	ledApplyImmediate(void)
+{
+	strip.setBrightness(lightBrightness);
+	if (!lightIsOn)
+	{
+		ledSetAll(0, 0, 0);
+		return ;
+	}
+	if (currentEffectMode == EFFECT_SOLID)
+	{
+		ledSetAll(lightR, lightG, lightB);
+	}
+}
+
+static void	ledUpdateEffectModeFromString(void)
+{
+	if (lightEffect == "rainbow")
+		currentEffectMode = EFFECT_RAINBOW;
+	else if (lightEffect == "pulse")
+		currentEffectMode = EFFECT_PULSE;
+	else if (lightEffect == "fire")
+		currentEffectMode = EFFECT_FIRE;
+	else
+		currentEffectMode = EFFECT_SOLID;
+}
+
+static void	ledEffectsLoop(void)
+{
+	const unsigned long	now = millis();
+	byte				p;
+	uint8_t				phase;
+	uint8_t				tri;
+	uint16_t			scaled;
+	uint8_t				r;
+	uint8_t				g;
+	uint8_t				b;
+
+	if (!lightIsOn)
+		return ;
+	if (now - lastEffectUpdateMs < 30)
+		return ;
+	lastEffectUpdateMs = now;
+	strip.setBrightness(lightBrightness);
+	switch (currentEffectMode)
+	{
+	case EFFECT_RAINBOW:
+	{
+		for (int i = 0; i < PIX_NUM; i++)
+		{
+			p = (byte)((i * 256 / PIX_NUM + effectStep) & 0xFF);
+			strip.setPixelColor(i, colorWheel(p));
+		}
+		strip.show();
+		effectStep = (effectStep + 2) & 0xFF;
+		break ;
+	}
+	case EFFECT_PULSE:
+	{
+		// Triangle wave 0..255..0
+		phase = (uint8_t)(effectStep & 0xFF);
+		tri = phase < 128 ? (phase * 2) : (uint8_t)(255 - (phase - 128) * 2);
+		scaled = (uint16_t)tri * (uint16_t)lightBrightness / 255;
+		strip.setBrightness((uint8_t)scaled);
+		ledSetAll(lightR, lightG, lightB);
+		effectStep = (effectStep + 4) & 0xFF;
+		break ;
+	}
+	case EFFECT_FIRE:
+	{
+		// Effet simple: flicker orange/rouge (non bloquant)
+		r = (uint8_t)random(160, 256);
+		g = (uint8_t)random(0, 90);
+		b = (uint8_t)random(0, 20);
+		ledSetAll(r, g, b);
+		effectStep = (effectStep + 1) & 0xFF;
+		break ;
+	}
+	case EFFECT_SOLID:
+	default:
+		ledSetAll(lightR, lightG, lightB);
+		break ;
+	}
+}
+
+static void	mqttPublishDiscovery(void)
+{
+	JsonArray		effects;
+	char			buffer[512];
+	size_t		n;
+
+	StaticJsonDocument<512> doc;
+	doc["name"] = HA_DEVICE_NAME;
+	doc["uniq_id"] = HA_UNIQ_ID;
+	doc["cmd_t"] = MQTT_CMD_TOPIC;
+	doc["stat_t"] = MQTT_STATE_TOPIC;
+	doc["schema"] = "json";
+	doc["brightness"] = true;
+	doc["rgb"] = true;
+	doc["effect"] = true;
+	effects = doc.createNestedArray("effect_list");
+	effects.add("rainbow");
+	effects.add("pulse");
+	effects.add("fire");
+	doc["availability_topic"] = MQTT_AVAIL_TOPIC;
+	doc["payload_available"] = "online";
+	doc["payload_not_available"] = "offline";
+	n = serializeJson(doc, buffer, sizeof(buffer));
+	if (n > 0)
+	{
+		mqttClient.publish(HA_DISCOVERY_TOPIC, buffer, true);
+	}
+}
+
+static void	mqttPublishState(bool retain = true)
+{
+	JsonObject		color;
+	char			buffer[256];
+	size_t		n;
+
+	StaticJsonDocument<256> doc;
+	doc["state"] = lightIsOn ? "ON" : "OFF";
+	doc["brightness"] = lightBrightness;
+	color = doc.createNestedObject("color");
+	color["r"] = lightR;
+	color["g"] = lightG;
+	color["b"] = lightB;
+	doc["effect"] = lightEffect;
+	n = serializeJson(doc, buffer, sizeof(buffer));
+	if (n > 0)
+	{
+		mqttClient.publish(MQTT_STATE_TOPIC, buffer, retain);
+	}
+}
+
+static void	mqttPublishAvailability(bool online, bool retain = true)
+{
+	mqttClient.publish(MQTT_AVAIL_TOPIC, online ? "online" : "offline", retain);
+}
+
+static String	mqttMakeClientId(void)
+{
+	uint64_t	mac;
+	char		buf[32];
+
+	mac = ESP.getEfuseMac();
+	snprintf(buf, sizeof(buf), "ServoTestKit-%08X%08X", (uint32_t)(mac >> 32),
+			(uint32_t)mac);
+	return (String(buf));
+}
+
+static void	mqttCallback(char *topic, byte *payload, unsigned int length)
+{
+	DeserializationError	err;
+	const char				*state;
+	int						b;
+	JsonObject				c;
+	const char				*eff;
+
+	if (strcmp(topic, MQTT_CMD_TOPIC) != 0)
+		return ;
+	StaticJsonDocument<512> doc;
+	err = deserializeJson(doc, payload, length);
+	if (err)
+	{
+		webLog(String("MQTT JSON error: ") + err.c_str());
+		return ;
+	}
+	if (doc.containsKey("state"))
+	{
+		state = doc["state"];
+		if (state && strcmp(state, "ON") == 0)
+			lightIsOn = true;
+		else if (state && strcmp(state, "OFF") == 0)
+			lightIsOn = false;
+	}
+	if (doc.containsKey("brightness"))
+	{
+		b = doc["brightness"].as<int>();
+		lightBrightness = (uint8_t)constrain(b, 0, 255);
+	}
+	if (doc.containsKey("color"))
+	{
+		c = doc["color"].as<JsonObject>();
+		if (!c.isNull())
+		{
+			if (c.containsKey("r"))
+				lightR = (uint8_t)constrain(c["r"].as<int>(), 0, 255);
+			if (c.containsKey("g"))
+				lightG = (uint8_t)constrain(c["g"].as<int>(), 0, 255);
+			if (c.containsKey("b"))
+				lightB = (uint8_t)constrain(c["b"].as<int>(), 0, 255);
+		}
+	}
+	if (doc.containsKey("effect"))
+	{
+		eff = doc["effect"];
+		if (eff)
+			lightEffect = String(eff);
+	}
+	ledUpdateEffectModeFromString();
+	ledApplyImmediate();
+	mqttPublishState(true);
+}
+
+static void	mqttInit(void)
+{
+	mqttClient.setServer(MQTT_HOST, MQTT_PORT);
+	mqttClient.setCallback(mqttCallback);
+}
+
+static void	mqttLoop(void)
+{
+	const unsigned long	now = millis();
+	const String		clientId = mqttMakeClientId();
+
+	if (WiFi.status() != WL_CONNECTED)
+		return ;
+	if (!mqttClient.connected())
+	{
+		if (now - mqttLastConnectAttemptMs < MQTT_RECONNECT_INTERVAL_MS)
+			return ;
+		mqttLastConnectAttemptMs = now;
+		// LWT: si l'ESP32 tombe, HA voit "offline"
+		const bool ok = mqttClient.connect(
+			clientId.c_str(),
+			MQTT_AVAIL_TOPIC,
+			0,
+			true,
+			"offline");
+		if (!ok)
+		{
+			return ;
+		}
+		mqttClient.subscribe(MQTT_CMD_TOPIC);
+		mqttPublishAvailability(true, true);
+		mqttPublishDiscovery();
+		mqttPublishState(true);
+		return ;
+	}
+	mqttClient.loop();
+}
+
+void	setColor(void)
+{
+	redVal = 255;
+	greenVal = 80;
+	blueVal = 0;
+}
+
+void	beLed(void)
+{
+	int	i;
+
+	i = 0;
 	strip.begin();
 	strip.setBrightness(128);
 	strip.show();
 	setColor();
-	while(i <= PIX_NUM)
+	while (i <= PIX_NUM)
 	{
 		strip.setPixelColor(i, strip.Color(greenVal, redVal, blueVal));
 		delay(10);
@@ -485,102 +826,111 @@ void beLed()
 	}
 }
 
-void setup() {
-  // Désactiver le brownout detector
-  WRITE_PERI_REG(RTC_CNTL_BROWN_OUT_REG, 0);
-  
-  Serial.begin(115200);
-  Serial.println("\n=== Servo Test Kit ===");
-  
-  // Configuration des servos
-  ESP32PWM::allocateTimer(0);
-  ESP32PWM::allocateTimer(1);
-  ESP32PWM::allocateTimer(2);
-  ESP32PWM::allocateTimer(3);
-  
-  servo1.setPeriodHertz(50);
-  servo2.setPeriodHertz(50);
-  servo3.setPeriodHertz(50);
-  
-  servo1.attach(SERVO1_PIN, 500, 2400);
-  servo2.attach(SERVO2_PIN, 500, 2400);
-  servo3.attach(SERVO3_PIN, 500, 2400);
-  
-  // Position initiale: stop (94 = point neutre)
-  servo1.write(94 + trim1);
-  servo2.write(94 + trim2);
-  servo3.write(94 + trim3);
-  
-  // Connexion au WiFi avec timeout
-  WiFi.begin(ssid, password);
-  Serial.print("Connexion au WiFi");
-  int attempts = 0;
-  while (WiFi.status() != WL_CONNECTED && attempts < 20) {
-    delay(500);
-    Serial.print(".");
-    attempts++;
-  }
-  
-  IPAddress ip;
-  if (WiFi.status() == WL_CONNECTED) {
-    Serial.println();
-    Serial.print("Connecté! Adresse IP: ");
-    Serial.println(WiFi.localIP());
-    ip = WiFi.localIP();
-  } else {
-    // Fallback: créer un point d'accès
-    Serial.println();
-    Serial.println("Echec connexion WiFi - Création du point d'accès...");
-    WiFi.disconnect();
-    WiFi.softAP("ServoTestKit", "12345678");
-    ip = WiFi.softAPIP();
-    Serial.print("Point d'accès créé: ServoTestKit (mot de passe: 12345678)");
-    Serial.println();
-    Serial.print("Adresse IP: ");
-    Serial.println(ip);
-  }
-  
-  // Configuration du serveur web
-  server.on("/", handleRoot);
-  server.on("/servo", handleServo);
-  server.on("/status", handleStatus);
-  server.on("/trim", handleTrim);
-  server.on("/logs", handleLogs);
-  server.on("/clearlogs", handleClearLogs);
-  server.begin();
-  
-  // Configuration OTA
-  ArduinoOTA.setHostname("ServoTestKit");
-  ArduinoOTA.onStart([]() {
-    Serial.println("OTA: Début de la mise à jour...");
-  });
-  ArduinoOTA.onEnd([]() {
-    Serial.println("\nOTA: Mise à jour terminée!");
-  });
-  ArduinoOTA.onProgress([](unsigned int progress, unsigned int total) {
-    Serial.printf("OTA: %u%%\r", (progress / (total / 100)));
-  });
-  ArduinoOTA.onError([](ota_error_t error) {
-    Serial.printf("OTA Erreur[%u]: ", error);
-    if (error == OTA_AUTH_ERROR) Serial.println("Auth Failed");
-    else if (error == OTA_BEGIN_ERROR) Serial.println("Begin Failed");
-    else if (error == OTA_CONNECT_ERROR) Serial.println("Connect Failed");
-    else if (error == OTA_RECEIVE_ERROR) Serial.println("Receive Failed");
-    else if (error == OTA_END_ERROR) Serial.println("End Failed");
-  });
-  ArduinoOTA.begin();
-  
-  Serial.println("Serveur web démarré!");
-  Serial.println("OTA activé (hostname: ServoTestKit)");
-  Serial.print("Ouvrez http://");
-  Serial.println(ip);
-  
-  webLog("Servo Test Kit démarré");
-  webLog("IP: " + ip.toString());
-  beLed();
+void	setup(void)
+{
+	int			attempts;
+	IPAddress	ip;
+
+	// Désactiver le brownout detector
+	WRITE_PERI_REG(RTC_CNTL_BROWN_OUT_REG, 0);
+	Serial.begin(115200);
+	Serial.println("\n=== Servo Test Kit ===");
+	// Init LED strip (utilisé aussi par MQTT)
+	strip.begin();
+	strip.show();
+	randomSeed(esp_random());
+	// Configuration des servos
+	ESP32PWM::allocateTimer(0);
+	ESP32PWM::allocateTimer(1);
+	ESP32PWM::allocateTimer(2);
+	ESP32PWM::allocateTimer(3);
+	servo1.setPeriodHertz(50);
+	servo2.setPeriodHertz(50);
+	servo3.setPeriodHertz(50);
+	servo1.attach(SERVO1_PIN, 500, 2400);
+	servo2.attach(SERVO2_PIN, 500, 2400);
+	servo3.attach(SERVO3_PIN, 500, 2400);
+	// Position initiale: stop (94 = point neutre)
+	servo1.write(94 + trim1);
+	servo2.write(94 + trim2);
+	servo3.write(94 + trim3);
+	// Connexion au WiFi avec timeout
+	WiFi.begin(ssid, password);
+	Serial.print("Connexion au WiFi");
+	attempts = 0;
+	while (WiFi.status() != WL_CONNECTED && attempts < 20)
+	{
+		delay(500);
+		Serial.print(".");
+		attempts++;
+	}
+	if (WiFi.status() == WL_CONNECTED)
+	{
+		Serial.println();
+		Serial.print("Connecté! Adresse IP: ");
+		Serial.println(WiFi.localIP());
+		ip = WiFi.localIP();
+	}
+	else
+	{
+		// Fallback: créer un point d'accès
+		Serial.println();
+		Serial.println("Echec connexion WiFi - Création du point d'accès...");
+		WiFi.disconnect();
+		WiFi.softAP("ServoTestKit", "12345678");
+		ip = WiFi.softAPIP();
+		Serial.print("Point d'accès créé: ServoTestKit (mot de passe: 12345678)");
+		Serial.println();
+		Serial.print("Adresse IP: ");
+		Serial.println(ip);
+	}
+	// Configuration du serveur web
+	server.on("/", handleRoot);
+	server.on("/servo", handleServo);
+	server.on("/status", handleStatus);
+	server.on("/trim", handleTrim);
+	server.on("/logs", handleLogs);
+	server.on("/clearlogs", handleClearLogs);
+	server.begin();
+	// Configuration OTA
+	ArduinoOTA.setHostname("ServoTestKit");
+	ArduinoOTA.onStart([]() {
+		Serial.println("OTA: Début de la mise à jour...");
+	});
+	ArduinoOTA.onEnd([]() {
+		Serial.println("\nOTA: Mise à jour terminée!");
+	});
+	ArduinoOTA.onProgress([](unsigned int progress, unsigned int total) {
+		Serial.printf("OTA: %u%%\r", (progress / (total / 100)));
+	});
+	ArduinoOTA.onError([](ota_error_t error) {
+		Serial.printf("OTA Erreur[%u]: ", error);
+		if (error == OTA_AUTH_ERROR)
+			Serial.println("Auth Failed");
+		else if (error == OTA_BEGIN_ERROR)
+			Serial.println("Begin Failed");
+		else if (error == OTA_CONNECT_ERROR)
+			Serial.println("Connect Failed");
+		else if (error == OTA_RECEIVE_ERROR)
+			Serial.println("Receive Failed");
+		else if (error == OTA_END_ERROR)
+			Serial.println("End Failed");
+	});
+	ArduinoOTA.begin();
+	Serial.println("Serveur web démarré!");
+	Serial.println("OTA activé (hostname: ServoTestKit)");
+	Serial.print("Ouvrez http://");
+	Serial.println(ip);
+	webLog("Servo Test Kit démarré");
+	webLog("IP: " + ip.toString());
+	mqttInit();
+	beLed();
 }
 
-void loop() {
-  ArduinoOTA.handle();
-  server.handleClient();
+void	loop(void)
+{
+	ArduinoOTA.handle();
+	server.handleClient();
+	mqttLoop();
+	ledEffectsLoop();
 }

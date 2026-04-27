@@ -2,7 +2,6 @@
 #include "soc/soc.h"
 #include <Adafruit_NeoPixel.h>
 #include <Arduino.h>
-#include <ArduinoJson.h>
 #include <ArduinoOTA.h>
 #include <ESP32Servo.h>
 #include <PubSubClient.h>
@@ -11,6 +10,58 @@
 
 const char					*ssid = "Bbox-3768C5F5";
 const char					*password = "me13EKyv=XVv*t6a";
+
+/*			MQTT						*/
+WiFiClient					espClient;
+PubSubClient				client(espClient);
+
+static const char			*mqttHost = "192.168.1.111";
+static const uint16_t		mqttPort = 1885;
+static const char			*mqttClientId = "The_StripMk2";
+static const char			*mqttHeartbeatTopic = "maison/chambre/the_strip";
+
+static unsigned long		lastMqttTestPublishMs = 0;
+static const unsigned long	mqttTestPublishIntervalMs = 5000;
+
+void	mqttDiscovery(const char *unique_id, const char *name,
+		const char *state_topic)
+{
+	String	topic;
+	String	payload;
+
+	topic = "homeassistant/sensor/";
+	topic += unique_id;
+	topic += "/config";
+	payload = "{";
+	payload += "\"name\":\"" + String(name) + "\",";
+	payload += "\"state_topic\":\"" + String(state_topic) + "\",";
+	payload += "\"unique_id\":\"" + String(unique_id) + "\",";
+	payload += "\"device\":{";
+	payload += "\"identifiers\":[\"the_strip_device\"],";
+	payload += "\"name\":\"The Strip\",";
+	payload += "\"model\":\"Strip Mk1\",";
+	payload += "\"manufacturer\":\"BeWare\"";
+	payload += "}}";
+	client.publish(topic.c_str(), payload.c_str(), true); // retain = true
+}
+
+static void	mqttConnectAndDiscover(void)
+{
+	client.setServer(mqttHost, mqttPort);
+	while (!client.connected())
+	{
+		Serial.print("MQTT state: ");
+		if (client.connect(mqttClientId))
+			Serial.println("OK");
+		else
+		{
+			Serial.print("FAILED, state=");
+			Serial.println(client.state());
+			delay(1000);
+		}
+	}
+	mqttDiscovery("the_strip_mk2", "the_strip", mqttHeartbeatTopic);
+}
 // Pins des servos
 const int					SERVO1_PIN = 17;
 const int					SERVO2_PIN = 18;
@@ -33,23 +84,6 @@ int							trim3 = 0;
 
 // Serveur web sur le port 80
 WebServer					server(80);
-
-// --- MQTT / Home Assistant (MQTT Discovery) ---
-static const char			*MQTT_HOST = "192.168.1.111";
-static const uint16_t		MQTT_PORT = 1885;
-
-static const char			*HA_DISCOVERY_TOPIC = "homeassistant/light/lampe_iot/config";
-static const char			*MQTT_CMD_TOPIC = "lampe/led/set";
-static const char			*MQTT_STATE_TOPIC = "lampe/led/state";
-static const char			*MQTT_AVAIL_TOPIC = "lampe/status";
-
-static const char			*HA_DEVICE_NAME = "Lampe IoT";
-static const char			*HA_UNIQ_ID = "lampe_esp32_1";
-
-WiFiClient					mqttNet;
-PubSubClient				mqttClient(mqttNet);
-unsigned long				mqttLastConnectAttemptMs = 0;
-static const unsigned long	MQTT_RECONNECT_INTERVAL_MS = 5000;
 
 bool						lightIsOn = false;
 uint8_t						lightBrightness = 128; // 0..255
@@ -587,15 +621,16 @@ static void	ledUpdateEffectModeFromString(void)
 
 static void	ledEffectsLoop(void)
 {
-	const unsigned long	now = millis();
-	byte				p;
-	uint8_t				phase;
-	uint8_t				tri;
-	uint16_t			scaled;
-	uint8_t				r;
-	uint8_t				g;
-	uint8_t				b;
+	unsigned long	now;
+	byte			p;
+	uint8_t			phase;
+	uint8_t			tri;
+	uint16_t		scaled;
+	uint8_t			r;
+	uint8_t			g;
+	uint8_t			b;
 
+	now = millis();
 	if (!lightIsOn)
 		return ;
 	if (now - lastEffectUpdateMs < 30)
@@ -641,164 +676,6 @@ static void	ledEffectsLoop(void)
 		ledSetAll(lightR, lightG, lightB);
 		break ;
 	}
-}
-
-static void	mqttPublishDiscovery(void)
-{
-	JsonArray		effects;
-	char			buffer[512];
-	size_t		n;
-
-	StaticJsonDocument<512> doc;
-	doc["name"] = HA_DEVICE_NAME;
-	doc["uniq_id"] = HA_UNIQ_ID;
-	doc["cmd_t"] = MQTT_CMD_TOPIC;
-	doc["stat_t"] = MQTT_STATE_TOPIC;
-	doc["schema"] = "json";
-	doc["brightness"] = true;
-	doc["rgb"] = true;
-	doc["effect"] = true;
-	effects = doc.createNestedArray("effect_list");
-	effects.add("rainbow");
-	effects.add("pulse");
-	effects.add("fire");
-	doc["availability_topic"] = MQTT_AVAIL_TOPIC;
-	doc["payload_available"] = "online";
-	doc["payload_not_available"] = "offline";
-	n = serializeJson(doc, buffer, sizeof(buffer));
-	if (n > 0)
-	{
-		mqttClient.publish(HA_DISCOVERY_TOPIC, buffer, true);
-	}
-}
-
-static void	mqttPublishState(bool retain = true)
-{
-	JsonObject		color;
-	char			buffer[256];
-	size_t		n;
-
-	StaticJsonDocument<256> doc;
-	doc["state"] = lightIsOn ? "ON" : "OFF";
-	doc["brightness"] = lightBrightness;
-	color = doc.createNestedObject("color");
-	color["r"] = lightR;
-	color["g"] = lightG;
-	color["b"] = lightB;
-	doc["effect"] = lightEffect;
-	n = serializeJson(doc, buffer, sizeof(buffer));
-	if (n > 0)
-	{
-		mqttClient.publish(MQTT_STATE_TOPIC, buffer, retain);
-	}
-}
-
-static void	mqttPublishAvailability(bool online, bool retain = true)
-{
-	mqttClient.publish(MQTT_AVAIL_TOPIC, online ? "online" : "offline", retain);
-}
-
-static String	mqttMakeClientId(void)
-{
-	uint64_t	mac;
-	char		buf[32];
-
-	mac = ESP.getEfuseMac();
-	snprintf(buf, sizeof(buf), "ServoTestKit-%08X%08X", (uint32_t)(mac >> 32),
-			(uint32_t)mac);
-	return (String(buf));
-}
-
-static void	mqttCallback(char *topic, byte *payload, unsigned int length)
-{
-	DeserializationError	err;
-	const char				*state;
-	int						b;
-	JsonObject				c;
-	const char				*eff;
-
-	if (strcmp(topic, MQTT_CMD_TOPIC) != 0)
-		return ;
-	StaticJsonDocument<512> doc;
-	err = deserializeJson(doc, payload, length);
-	if (err)
-	{
-		webLog(String("MQTT JSON error: ") + err.c_str());
-		return ;
-	}
-	if (doc.containsKey("state"))
-	{
-		state = doc["state"];
-		if (state && strcmp(state, "ON") == 0)
-			lightIsOn = true;
-		else if (state && strcmp(state, "OFF") == 0)
-			lightIsOn = false;
-	}
-	if (doc.containsKey("brightness"))
-	{
-		b = doc["brightness"].as<int>();
-		lightBrightness = (uint8_t)constrain(b, 0, 255);
-	}
-	if (doc.containsKey("color"))
-	{
-		c = doc["color"].as<JsonObject>();
-		if (!c.isNull())
-		{
-			if (c.containsKey("r"))
-				lightR = (uint8_t)constrain(c["r"].as<int>(), 0, 255);
-			if (c.containsKey("g"))
-				lightG = (uint8_t)constrain(c["g"].as<int>(), 0, 255);
-			if (c.containsKey("b"))
-				lightB = (uint8_t)constrain(c["b"].as<int>(), 0, 255);
-		}
-	}
-	if (doc.containsKey("effect"))
-	{
-		eff = doc["effect"];
-		if (eff)
-			lightEffect = String(eff);
-	}
-	ledUpdateEffectModeFromString();
-	ledApplyImmediate();
-	mqttPublishState(true);
-}
-
-static void	mqttInit(void)
-{
-	mqttClient.setServer(MQTT_HOST, MQTT_PORT);
-	mqttClient.setCallback(mqttCallback);
-}
-
-static void	mqttLoop(void)
-{
-	const unsigned long	now = millis();
-	const String		clientId = mqttMakeClientId();
-
-	if (WiFi.status() != WL_CONNECTED)
-		return ;
-	if (!mqttClient.connected())
-	{
-		if (now - mqttLastConnectAttemptMs < MQTT_RECONNECT_INTERVAL_MS)
-			return ;
-		mqttLastConnectAttemptMs = now;
-		// LWT: si l'ESP32 tombe, HA voit "offline"
-		const bool ok = mqttClient.connect(
-			clientId.c_str(),
-			MQTT_AVAIL_TOPIC,
-			0,
-			true,
-			"offline");
-		if (!ok)
-		{
-			return ;
-		}
-		mqttClient.subscribe(MQTT_CMD_TOPIC);
-		mqttPublishAvailability(true, true);
-		mqttPublishDiscovery();
-		mqttPublishState(true);
-		return ;
-	}
-	mqttClient.loop();
 }
 
 void	setColor(void)
@@ -923,7 +800,6 @@ void	setup(void)
 	Serial.println(ip);
 	webLog("Servo Test Kit démarré");
 	webLog("IP: " + ip.toString());
-	mqttInit();
 	beLed();
 }
 
@@ -931,6 +807,16 @@ void	loop(void)
 {
 	ArduinoOTA.handle();
 	server.handleClient();
-	mqttLoop();
 	ledEffectsLoop();
+	if (WiFi.status() == WL_CONNECTED)
+	{
+		if (!client.connected())
+			mqttConnectAndDiscover();
+		client.loop();
+		if (millis() - lastMqttTestPublishMs >= mqttTestPublishIntervalMs)
+		{
+			lastMqttTestPublishMs = millis();
+			client.publish(mqttHeartbeatTopic, "test", true);
+		}
+	}
 }

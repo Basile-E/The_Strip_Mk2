@@ -29,11 +29,18 @@ static const char			*mqttHaDeviceManufacturer = "BeWare";
 static const char			*mqttHaLightUniqueId = "the_strip_mk2_light";
 static const char			*mqttHaLightName = "The Strip";
 
+static const char			*mqttBootAnimCommandTopic = "maison/chambre/the_strip/boot_animation/press";
+static const char			*mqttBootAnimPayloadPress = "PRESS";
+static const char			*mqttHaBootAnimUniqueId = "the_strip_mk2_boot_animation";
+static const char			*mqttHaBootAnimName = "Boot animation";
+
 static unsigned long		lastMqttStatePublishMs = 0;
 static const unsigned long	mqttStatePublishIntervalMs = 30000;
 
 static void					mqttConnectAndDiscover(void);
 static void					mqttPublishLightState(bool retain);
+
+void						setColor(void);
 // Pins des servos
 const int					SERVO1_PIN = 17;
 const int					SERVO2_PIN = 18;
@@ -75,6 +82,22 @@ enum						LedEffectMode
 LedEffectMode				currentEffectMode = EFFECT_RAINBOW;
 unsigned long				lastEffectUpdateMs = 0;
 uint16_t					effectStep = 0;
+
+static bool					ledBootAnimActive = false;
+static unsigned long		ledBootAnimLastStepMs = 0;
+static uint16_t				ledBootAnimIndex = 0;
+static uint32_t				ledBootAnimColor = 0;
+static bool					ledBootAnimLeaveOnAfter = false;
+static uint8_t				bootAnimSolidR = 0;
+static uint8_t				bootAnimSolidG = 0;
+static uint8_t				bootAnimSolidB = 0;
+
+static bool					bootAnimPrevIsOn = false;
+static uint8_t				bootAnimPrevBrightness = 0;
+static uint8_t				bootAnimPrevR = 0;
+static uint8_t				bootAnimPrevG = 0;
+static uint8_t				bootAnimPrevB = 0;
+static String				bootAnimPrevEffect = "solid";
 
 // Buffer de logs pour l'interface web
 #define LOG_BUFFER_SIZE 2000
@@ -591,6 +614,88 @@ static void	ledUpdateEffectModeFromString(void)
 		currentEffectMode = EFFECT_SOLID;
 }
 
+static void	ledBootAnimationStartWithMode(bool leaveOnAfter)
+{
+	bootAnimPrevIsOn = lightIsOn;
+	bootAnimPrevBrightness = lightBrightness;
+	bootAnimPrevR = lightR;
+	bootAnimPrevG = lightG;
+	bootAnimPrevB = lightB;
+	bootAnimPrevEffect = lightEffect;
+	ledBootAnimLeaveOnAfter = leaveOnAfter;
+	ledBootAnimActive = true;
+	ledBootAnimLastStepMs = 0;
+	ledBootAnimIndex = 0;
+	setColor();
+	bootAnimSolidR = (uint8_t)greenVal;
+	bootAnimSolidG = (uint8_t)redVal;
+	bootAnimSolidB = (uint8_t)blueVal;
+	ledBootAnimColor = strip.Color(greenVal, redVal, blueVal);
+	strip.setBrightness(bootAnimPrevBrightness);
+	ledSetAll(0, 0, 0);
+}
+
+static void	ledBootAnimationStart(void)
+{
+	ledBootAnimationStartWithMode(false);
+}
+
+static void	ha_on_animation(void)
+{
+	ledBootAnimationStartWithMode(true);
+}
+
+static void	ledBootAnimationFinish(void)
+{
+	ledBootAnimActive = false;
+	if (ledBootAnimLeaveOnAfter)
+	{
+		lightIsOn = true;
+		lightBrightness = bootAnimPrevBrightness;
+		lightR = bootAnimSolidR;
+		lightG = bootAnimSolidG;
+		lightB = bootAnimSolidB;
+		lightEffect = "solid";
+	}
+	else
+	{
+		lightIsOn = bootAnimPrevIsOn;
+		lightBrightness = bootAnimPrevBrightness;
+		lightR = bootAnimPrevR;
+		lightG = bootAnimPrevG;
+		lightB = bootAnimPrevB;
+		lightEffect = bootAnimPrevEffect;
+	}
+	ledBootAnimLeaveOnAfter = false;
+	ledUpdateEffectModeFromString();
+	ledApplyImmediate();
+	lastEffectUpdateMs = 0;
+	effectStep = 0;
+	if (client.connected())
+		mqttPublishLightState(true);
+}
+
+static bool	ledBootAnimationLoop(void)
+{
+	unsigned long	now;
+
+	if (!ledBootAnimActive)
+		return (false);
+	now = millis();
+	if (ledBootAnimLastStepMs != 0 && (now - ledBootAnimLastStepMs) < 10)
+		return (true);
+	ledBootAnimLastStepMs = now;
+	if (ledBootAnimIndex >= PIX_NUM)
+	{
+		ledBootAnimationFinish();
+		return (false);
+	}
+	strip.setPixelColor((int)ledBootAnimIndex, ledBootAnimColor);
+	strip.show();
+	ledBootAnimIndex++;
+	return (true);
+}
+
 /*			MQTT -> Home Assistant Light			*/
 
 static const char	*effectToString(void)
@@ -628,6 +733,34 @@ static void	mqttDiscoveryLight(void)
 	payload += "\"rgb\":true,";
 	payload += "\"effect\":true,";
 	payload += "\"effect_list\":[\"solid\",\"rainbow\",\"pulse\",\"fire\"],";
+	payload += "\"device\":{";
+	payload += "\"identifiers\":[\"" + String(mqttHaDeviceIdentifier) + "\"],";
+	payload += "\"name\":\"" + String(mqttHaDeviceName) + "\",";
+	payload += "\"model\":\"" + String(mqttHaDeviceModel) + "\",";
+	payload += "\"manufacturer\":\"" + String(mqttHaDeviceManufacturer) + "\"";
+	payload += "}}";
+	client.publish(topic.c_str(), payload.c_str(), true);
+}
+
+static void	mqttDiscoveryBootAnimationButton(void)
+{
+	String	topic;
+	String	payload;
+
+	topic = "homeassistant/button/";
+	topic += mqttHaBootAnimUniqueId;
+	topic += "/config";
+	payload = "{";
+	payload += "\"name\":\"" + String(mqttHaBootAnimName) + "\",";
+	payload += "\"unique_id\":\"" + String(mqttHaBootAnimUniqueId) + "\",";
+	payload += "\"command_topic\":\"" + String(mqttBootAnimCommandTopic)
+		+ "\",";
+	payload += "\"payload_press\":\"" + String(mqttBootAnimPayloadPress)
+		+ "\",";
+	payload += "\"availability_topic\":\"" + String(mqttAvailabilityTopic)
+		+ "\",";
+	payload += "\"payload_available\":\"online\",";
+	payload += "\"payload_not_available\":\"offline\",";
 	payload += "\"device\":{";
 	payload += "\"identifiers\":[\"" + String(mqttHaDeviceIdentifier) + "\"],";
 	payload += "\"name\":\"" + String(mqttHaDeviceName) + "\",";
@@ -715,14 +848,18 @@ static void	mqttCallback(char *topic, uint8_t *payload, unsigned int length)
 	static char		msg[600];
 	unsigned int	copyLen;
 
-	if (strcmp(topic, mqttLightCommandTopic) != 0)
-		return ;
 	copyLen = length;
 	if (copyLen >= sizeof(msg))
 		copyLen = sizeof(msg) - 1;
 	memcpy(msg, payload, copyLen);
 	msg[copyLen] = '\0';
-	mqttHandleLightCommandJson(msg);
+	if (strcmp(topic, mqttLightCommandTopic) == 0)
+		mqttHandleLightCommandJson(msg);
+	else if (strcmp(topic, mqttBootAnimCommandTopic) == 0)
+	{
+		if (strcmp(msg, mqttBootAnimPayloadPress) == 0)
+			ha_on_animation();
+	}
 }
 
 static void	mqttConnectAndDiscover(void)
@@ -745,7 +882,9 @@ static void	mqttConnectAndDiscover(void)
 	}
 	client.publish(mqttAvailabilityTopic, "online", true);
 	mqttDiscoveryLight();
+	mqttDiscoveryBootAnimationButton();
 	client.subscribe(mqttLightCommandTopic);
+	client.subscribe(mqttBootAnimCommandTopic);
 	mqttPublishLightState(true);
 }
 
@@ -947,7 +1086,8 @@ void	loop(void)
 {
 	ArduinoOTA.handle();
 	server.handleClient();
-	ledEffectsLoop();
+	if (!ledBootAnimationLoop())
+		ledEffectsLoop();
 	if (WiFi.status() == WL_CONNECTED)
 	{
 		if (!client.connected())
